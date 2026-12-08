@@ -1,6 +1,8 @@
 package com.notifocus.app.ui.screens
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,7 @@ fun RulesScreen(
     totalCleared: Int,
     masterEnabled: Boolean,
     hasNotificationAccess: Boolean,
+    isBatteryUnrestricted: Boolean,
     isServiceConnected: Boolean,
     installedApps: List<InstalledAppInfo>,
     onMasterToggle: (Boolean) -> Unit,
@@ -113,6 +116,27 @@ fun RulesScreen(
                             context.startActivity(
                                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                             )
+                        }
+                    )
+                }
+            } else if (!isBatteryUnrestricted) {
+                item {
+                    BatteryRestrictionCard(
+                        onDisableClick = {
+                            @SuppressLint("BatteryLife")
+                            val directIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching {
+                                context.startActivity(directIntent)
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    )
+                                }
+                            }
                         }
                     )
                 }
@@ -245,6 +269,35 @@ private fun PermissionWarningCard(onGrantClick: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Button(onClick = onGrantClick) {
                 Text("Grant Notification Access")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryRestrictionCard(onDisableClick: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Remove Battery Restrictions",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Allow Notifocus to ignore battery optimizations so Android doesn't pause instant clearing in the background.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onDisableClick) {
+                Text("Disable Battery Restrictions")
             }
         }
     }

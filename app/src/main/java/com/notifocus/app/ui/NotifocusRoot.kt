@@ -1,5 +1,7 @@
 package com.notifocus.app.ui
 
+import android.content.Context
+import android.os.PowerManager
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
@@ -55,12 +57,16 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     var hasNotificationAccess by remember {
         mutableStateOf(NotifocusListenerService.isPermissionGranted(context))
     }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(isIgnoringBatteryOptimizations(context))
+    }
 
-    // Re-check permission whenever the user returns from Android Settings
+    // Re-check permissions whenever the user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotifocusListenerService.isPermissionGranted(context)
+                isBatteryUnrestricted = isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -124,6 +130,7 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                     totalCleared = totalCleared,
                     masterEnabled = masterEnabled,
                     hasNotificationAccess = hasNotificationAccess,
+                    isBatteryUnrestricted = isBatteryUnrestricted,
                     isServiceConnected = isConnected,
                     installedApps = installedApps,
                     onMasterToggle = viewModel::setMasterEnabled,
@@ -145,10 +152,16 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                 SettingsScreen(
                     masterEnabled = masterEnabled,
                     hasNotificationAccess = hasNotificationAccess,
+                    isBatteryUnrestricted = isBatteryUnrestricted,
                     isServiceConnected = isConnected,
                     onMasterToggle = viewModel::setMasterEnabled
                 )
             }
         }
     }
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
 }

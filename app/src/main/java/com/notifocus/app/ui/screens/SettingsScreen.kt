@@ -1,6 +1,8 @@
 package com.notifocus.app.ui.screens
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +39,7 @@ import com.notifocus.app.service.NotifocusListenerService
 fun SettingsScreen(
     masterEnabled: Boolean,
     hasNotificationAccess: Boolean,
+    isBatteryUnrestricted: Boolean,
     isServiceConnected: Boolean,
     onMasterToggle: (Boolean) -> Unit
 ) {
@@ -106,6 +109,10 @@ fun SettingsScreen(
                         text = "Listener Service: ${if (isServiceConnected) "Connected" else "Disconnected"}",
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    Text(
+                        text = "Battery Optimization: ${if (isBatteryUnrestricted) "Unrestricted (Recommended)" else "Restricted"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
@@ -130,15 +137,31 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
+                            @SuppressLint("BatteryLife")
+                            val directIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
                             runCatching {
-                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                if (!isBatteryUnrestricted) {
+                                    context.startActivity(directIntent)
+                                } else {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
                             }.onFailure {
-                                Toast.makeText(context, "Open Battery settings manually for Notifocus", Toast.LENGTH_SHORT).show()
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }.onFailure {
+                                    Toast.makeText(context, "Open Battery settings manually for Notifocus", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Battery Optimization Settings")
+                        Text(
+                            if (isBatteryUnrestricted) "Open Battery Optimization Settings"
+                            else "Disable Battery Restrictions (1-Tap)"
+                        )
                     }
                 }
             }
