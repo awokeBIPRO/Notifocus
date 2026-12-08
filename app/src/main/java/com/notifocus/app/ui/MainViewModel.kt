@@ -1,0 +1,134 @@
+package com.notifocus.app.ui
+
+import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.notifocus.app.NotifocusApp
+import com.notifocus.app.data.ClearedLogEntity
+import com.notifocus.app.data.FilterRuleEntity
+import com.notifocus.app.service.NotifocusListenerService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class InstalledAppInfo(
+    val appName: String,
+    val packageName: String
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as NotifocusApp
+    private val ruleDao = app.database.filterRuleDao()
+    private val logDao = app.database.clearedLogDao()
+    private val settings = app.settingsRepository
+
+    val rules: StateFlow<List<FilterRuleEntity>> = ruleDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val logs: StateFlow<List<ClearedLogEntity>> = logDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val totalCleared: StateFlow<Int> = logDao.observeTotalCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val masterEnabled: StateFlow<Boolean> = settings.masterEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val isServiceConnected: StateFlow<Boolean> = NotifocusListenerService.isConnected
+
+    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
+
+    fun saveRule(rule: FilterRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (rule.id == 0L) {
+                ruleDao.insert(rule)
+            } else {
+                ruleDao.update(rule)
+            }
+        }
+    }
+
+    fun deleteRule(rule: FilterRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ruleDao.delete(rule)
+        }
+    }
+
+    fun toggleRule(ruleId: Long, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ruleDao.setEnabled(ruleId, enabled)
+        }
+    }
+
+    fun setMasterEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.setMasterEnabled(enabled)
+        }
+    }
+
+    fun deleteLog(log: ClearedLogEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            logDao.delete(log)
+        }
+    }
+
+    fun clearAllLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            logDao.deleteAll()
+        }
+    }
+
+    fun loadInstalledApps() {
+        if (_installedApps.value.isNotEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val pm = app.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            val apps = resolved
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    if (pkg == app.packageName) return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                    InstalledAppInfo(appName = label, packageName = pkg)
+                }
+                .distinctBy { it.packageName }
+                .sortedBy { it.appName.lowercase(Locale.getDefault()) }
+
+            _installedApps.value = apps
+        }
+    }
+
+    fun formatLogsForExport(entries: List<ClearedLogEntity>): String {
+        val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        return buildString {
+            appendLine("Notifocus Cleared Notification Logs (${entries.size} entries)")
+            appendLine("=".repeat(52))
+            for (entry in entries) {
+                appendLine("[${formatter.format(Date(entry.clearedAt))}] ${entry.appName} (${entry.packageName})")
+                appendLine("  Rule: ${entry.ruleName} | Cleared in ${entry.latencyMs} ms")
+                appendLine("  Sender/Title: ${entry.senderTitle}")
+                appendLine("  Content: ${entry.messageContent}")
+                appendLine("-".repeat(52))
+            }
+        }
+    }
+}

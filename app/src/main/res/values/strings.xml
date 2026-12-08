@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Notifocus</string>
+    <string name="listener_service_name">Notifocus Auto-Clear Service</string>
+</resources>

@@ -1,0 +1,154 @@
+package com.notifocus.app.ui
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.notifocus.app.service.NotifocusListenerService
+import com.notifocus.app.ui.screens.LogsScreen
+import com.notifocus.app.ui.screens.RulesScreen
+import com.notifocus.app.ui.screens.SettingsScreen
+
+private enum class NavTab(
+    val route: String,
+    val label: String,
+    val icon: ImageVector
+) {
+    RULES("rules", "Rules", Icons.Default.FilterList),
+    LOGS("logs", "Logs", Icons.Default.History),
+    SETTINGS("settings", "Settings", Icons.Default.Settings)
+}
+
+@Composable
+fun NotifocusRoot(viewModel: MainViewModel) {
+    val navController = rememberNavController()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasNotificationAccess by remember {
+        mutableStateOf(NotifocusListenerService.isPermissionGranted(context))
+    }
+
+    // Re-check permission whenever the user returns from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess = NotifocusListenerService.isPermissionGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val rules by viewModel.rules.collectAsStateWithLifecycle()
+    val logs by viewModel.logs.collectAsStateWithLifecycle()
+    val totalCleared by viewModel.totalCleared.collectAsStateWithLifecycle()
+    val masterEnabled by viewModel.masterEnabled.collectAsStateWithLifecycle()
+    val isConnected by viewModel.isServiceConnected.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                val navBackStackEntry by navController.currentBackStackEntryAsState()
+                val currentDestination = navBackStackEntry?.destination
+                NavTab.entries.forEach { tab ->
+                    val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            navController.navigate(tab.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = {
+                            if (tab == NavTab.LOGS && totalCleared > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge {
+                                            Text(if (totalCleared > 99) "99+" else totalCleared.toString())
+                                        }
+                                    }
+                                ) {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            } else {
+                                Icon(tab.icon, contentDescription = tab.label)
+                            }
+                        },
+                        label = { Text(tab.label) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = NavTab.RULES.route,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(NavTab.RULES.route) {
+                RulesScreen(
+                    rules = rules,
+                    totalCleared = totalCleared,
+                    masterEnabled = masterEnabled,
+                    hasNotificationAccess = hasNotificationAccess,
+                    isServiceConnected = isConnected,
+                    installedApps = installedApps,
+                    onMasterToggle = viewModel::setMasterEnabled,
+                    onSaveRule = viewModel::saveRule,
+                    onDeleteRule = viewModel::deleteRule,
+                    onToggleRule = viewModel::toggleRule,
+                    onRequestLoadApps = viewModel::loadInstalledApps
+                )
+            }
+            composable(NavTab.LOGS.route) {
+                LogsScreen(
+                    logs = logs,
+                    onDeleteLog = viewModel::deleteLog,
+                    onClearAllLogs = viewModel::clearAllLogs,
+                    onFormatExport = viewModel::formatLogsForExport
+                )
+            }
+            composable(NavTab.SETTINGS.route) {
+                SettingsScreen(
+                    masterEnabled = masterEnabled,
+                    hasNotificationAccess = hasNotificationAccess,
+                    isServiceConnected = isConnected,
+                    onMasterToggle = viewModel::setMasterEnabled
+                )
+            }
+        }
+    }
+}
