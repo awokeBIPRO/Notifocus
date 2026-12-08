@@ -261,14 +261,20 @@ fun CallsScreen(
 
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(null to "All", "Phone" to "Phone", "WhatsApp" to "WhatsApp", "Instagram" to "Instagram")
-                        .forEach { (key, label) ->
-                            FilterChip(
-                                selected = selectedSource == key,
-                                onClick = { selectedSource = key },
-                                label = { Text(label) }
-                            )
-                        }
+                    items(
+                        listOf(
+                            null to "All",
+                            "Phone" to "Phone",
+                            "WhatsApp" to "WhatsApp",
+                            "Instagram" to "Instagram"
+                        )
+                    ) { (key, label) ->
+                        FilterChip(
+                            selected = selectedSource == key,
+                            onClick = { selectedSource = key },
+                            label = { Text(label) }
+                        )
+                    }
                 }
             }
 
