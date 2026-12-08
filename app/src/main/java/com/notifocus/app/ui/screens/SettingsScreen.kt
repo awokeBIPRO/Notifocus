@@ -1,6 +1,9 @@
 package com.notifocus.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.notifocus.app.BuildConfig
 import com.notifocus.app.service.NotifocusListenerService
+import com.notifocus.app.usage.ChatInspectorSnapshot
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +58,7 @@ fun SettingsScreen(
     isAccessibilityEnabled: Boolean,
     isPushConnected: Boolean,
     updateStatus: String,
+    lastChatSnapshot: ChatInspectorSnapshot?,
     onMasterToggle: (Boolean) -> Unit,
     onAutoUpdateToggle: (Boolean) -> Unit,
     onSaveDeviceAlias: (String) -> Unit
@@ -284,6 +289,33 @@ fun SettingsScreen(
                             if (isBatteryUnrestricted) "Open Battery Optimization Settings"
                             else "Disable Battery Restrictions (1-Tap)"
                         )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val snap = lastChatSnapshot
+                            if (snap == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Open a WhatsApp or Instagram chat first, then tap again",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val text = buildString {
+                                    appendLine("pkg=${snap.packageName}")
+                                    appendLine("detectedChat=${snap.detectedChatName}")
+                                    appendLine("hasComposer=${snap.hasComposer}")
+                                    appendLine("--- nodes ---")
+                                    appendLine(snap.nodeSummary)
+                                }
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Chat View-ID Snapshot", text))
+                                Toast.makeText(context, "Copied chat view-ID snapshot", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Copy Last Chat View-ID Snapshot")
                     }
                 }
             }

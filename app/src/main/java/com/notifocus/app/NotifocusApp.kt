@@ -4,6 +4,7 @@ import android.app.Application
 import com.notifocus.app.data.NotifocusDatabase
 import com.notifocus.app.data.SettingsRepository
 import com.notifocus.app.updater.InstantUpdateManager
+import com.notifocus.app.usage.ChatUsageTracker
 
 class NotifocusApp : Application() {
 
@@ -17,6 +18,10 @@ class NotifocusApp : Application() {
 
     val instantUpdateManager: InstantUpdateManager by lazy {
         InstantUpdateManager(this, settingsRepository)
+    }
+
+    val chatUsageTracker: ChatUsageTracker by lazy {
+        ChatUsageTracker(database.chatUsageDao())
     }
 
     override fun onCreate() {

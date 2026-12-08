@@ -1,32 +1,66 @@
 package com.notifocus.app.updater
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.notifocus.app.NotifocusApp
+import com.notifocus.app.usage.ChatScreenDetector
+import com.notifocus.app.usage.ChatUsageTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class NotifocusAutoInstallService : AccessibilityService() {
 
     private val lastClickMs = AtomicLong(0L)
+    private val lastChatInspectMs = AtomicLong(0L)
+    private val screenReceiverRegistered = AtomicBoolean(false)
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                chatTracker()?.stopAndFlush()
+            }
+        }
+    }
+
+    private fun chatTracker(): ChatUsageTracker? {
+        return (application as? NotifocusApp)?.chatUsageTracker
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
         _isConnected.value = true
+        registerScreenOffReceiver()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (!AutoInstallCoordinator.isArmed()) return
 
+        val eventPkg = event.packageName?.toString().orEmpty()
+
+        // 1) Scoped auto-tapper for Notifocus self-updates
+        if (AutoInstallCoordinator.isArmed() && eventPkg in PACKAGE_INSTALLER_PACKAGES) {
+            handleAutoInstallEvent()
+            return
+        }
+
+        // 2) Per-chat usage tracking for WhatsApp & Instagram
+        handleChatUsageEvent(event, eventPkg)
+    }
+
+    private fun handleAutoInstallEvent() {
         val now = System.currentTimeMillis()
         if (now - lastClickMs.get() < CLICK_DEBOUNCE_MS) return
 
@@ -44,6 +78,45 @@ class NotifocusAutoInstallService : AccessibilityService() {
                 return
             }
         }
+    }
+
+    private fun handleChatUsageEvent(event: AccessibilityEvent, eventPkg: String) {
+        val tracker = chatTracker() ?: return
+        if (isKeyboardPackage(eventPkg)) return
+
+        val root = rootInActiveWindow
+        val activePkg = root?.packageName?.toString().orEmpty().ifBlank { eventPkg }
+        if (isKeyboardPackage(activePkg)) return
+
+        if (activePkg in ChatScreenDetector.TRACKED_PACKAGES) {
+            if (root == null) return
+            val now = System.currentTimeMillis()
+            val isWindowStateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            if (!isWindowStateChange && (now - lastChatInspectMs.get()) < CHAT_INSPECT_THROTTLE_MS) {
+                return
+            }
+            lastChatInspectMs.set(now)
+
+            val (detectedChat, snapshot) = ChatScreenDetector.detect(activePkg, root)
+            tracker.updateInspectorSnapshot(snapshot)
+            if (detectedChat != null) {
+                tracker.onChatDetected(detectedChat)
+            } else {
+                tracker.onNotInChat()
+            }
+        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && activePkg.isNotEmpty()) {
+            tracker.onLeftChatApps()
+        }
+    }
+
+    private fun isKeyboardPackage(pkg: String): Boolean {
+        if (pkg.isEmpty()) return false
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey") ||
+            lower.contains("honeyboard")
     }
 
     private fun collectCandidateRoots(): List<AccessibilityNodeInfo> {
@@ -102,17 +175,38 @@ class NotifocusAutoInstallService : AccessibilityService() {
         return null
     }
 
+    private fun registerScreenOffReceiver() {
+        if (!screenReceiverRegistered.compareAndSet(false, true)) return
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, filter)
+            }
+        }
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        if (!screenReceiverRegistered.compareAndSet(true, false)) return
+        runCatching { unregisterReceiver(screenOffReceiver) }
+    }
+
     override fun onInterrupt() {
-        // Nothing to clean up
+        chatTracker()?.stopAndFlush()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        chatTracker()?.stopAndFlush()
+        unregisterScreenOffReceiver()
         _isConnected.value = false
         instanceRef = WeakReference(null)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        chatTracker()?.stopAndFlush()
+        unregisterScreenOffReceiver()
         _isConnected.value = false
         instanceRef = WeakReference(null)
         super.onDestroy()
@@ -120,6 +214,16 @@ class NotifocusAutoInstallService : AccessibilityService() {
 
     companion object {
         private const val CLICK_DEBOUNCE_MS = 650L
+        private const val CHAT_INSPECT_THROTTLE_MS = 350L
+
+        private val PACKAGE_INSTALLER_PACKAGES = setOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.samsung.android.packageinstaller",
+            "com.oplus.appdetail",
+            "com.coloros.appdetail"
+        )
 
         private val INSTALL_LABELS = setOf(
             "Update",

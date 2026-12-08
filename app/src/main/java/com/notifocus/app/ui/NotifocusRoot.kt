@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
@@ -37,6 +38,7 @@ import com.notifocus.app.service.NotifocusListenerService
 import com.notifocus.app.ui.screens.LogsScreen
 import com.notifocus.app.ui.screens.RulesScreen
 import com.notifocus.app.ui.screens.SettingsScreen
+import com.notifocus.app.ui.screens.UsageScreen
 import com.notifocus.app.updater.NotifocusAutoInstallService
 
 private enum class NavTab(
@@ -45,6 +47,7 @@ private enum class NavTab(
     val icon: ImageVector
 ) {
     RULES("rules", "Rules", Icons.Default.FilterList),
+    USAGE("usage", "Usage", Icons.Default.BarChart),
     LOGS("logs", "Logs", Icons.Default.History),
     SETTINGS("settings", "Settings", Icons.Default.Settings)
 }
@@ -93,6 +96,9 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     val isPushConnected by viewModel.isPushConnected.collectAsStateWithLifecycle()
     val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val usageItems by viewModel.chatUsageItems.collectAsStateWithLifecycle()
+    val selectedUsageRange by viewModel.selectedUsageRange.collectAsStateWithLifecycle()
+    val lastChatSnapshot by viewModel.lastChatSnapshot.collectAsStateWithLifecycle()
 
     Scaffold(
         bottomBar = {
@@ -154,6 +160,16 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                     onRequestLoadApps = viewModel::loadInstalledApps
                 )
             }
+            composable(NavTab.USAGE.route) {
+                UsageScreen(
+                    usageItems = usageItems,
+                    selectedRange = selectedUsageRange,
+                    isAccessibilityEnabled = isAccessibilityEnabled || isAccessibilityConnected,
+                    onSelectRange = viewModel::selectUsageRange,
+                    onDeleteChatUsage = viewModel::deleteChatUsage,
+                    onClearAllUsage = viewModel::clearAllUsage
+                )
+            }
             composable(NavTab.LOGS.route) {
                 LogsScreen(
                     logs = logs,
@@ -174,6 +190,7 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                     isAccessibilityEnabled = isAccessibilityEnabled || isAccessibilityConnected,
                     isPushConnected = isPushConnected,
                     updateStatus = updateStatus,
+                    lastChatSnapshot = lastChatSnapshot,
                     onMasterToggle = viewModel::setMasterEnabled,
                     onAutoUpdateToggle = viewModel::setAutoUpdateEnabled,
                     onSaveDeviceAlias = viewModel::setDeviceAlias

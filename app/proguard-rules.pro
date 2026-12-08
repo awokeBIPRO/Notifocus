@@ -1,7 +1,8 @@
-# Keep Room entities, DAOs, engine & updater classes
+# Keep Room entities, DAOs, engine, updater & usage classes
 -keep class com.notifocus.app.data.** { *; }
 -keep class com.notifocus.app.engine.** { *; }
 -keep class com.notifocus.app.updater.** { *; }
+-keep class com.notifocus.app.usage.** { *; }
 
 # OkHttp optional annotations
 -dontwarn okhttp3.**

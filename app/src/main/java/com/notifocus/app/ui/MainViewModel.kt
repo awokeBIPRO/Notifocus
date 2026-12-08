@@ -7,33 +7,47 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.notifocus.app.NotifocusApp
+import com.notifocus.app.data.ChatUsageSummary
 import com.notifocus.app.data.ClearedLogEntity
 import com.notifocus.app.data.FilterRuleEntity
 import com.notifocus.app.data.SettingsRepository
 import com.notifocus.app.service.NotifocusListenerService
 import com.notifocus.app.updater.AutoInstallCoordinator
 import com.notifocus.app.updater.NotifocusAutoInstallService
+import com.notifocus.app.usage.ChatInspectorSnapshot
+import com.notifocus.app.usage.ChatUsageTracker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+enum class UsageTimeRange(val label: String) {
+    TODAY("Today"),
+    LAST_7_DAYS("Last 7 Days"),
+    ALL_TIME("All Time")
+}
 
 data class InstalledAppInfo(
     val appName: String,
     val packageName: String
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as NotifocusApp
     private val ruleDao = app.database.filterRuleDao()
     private val logDao = app.database.clearedLogDao()
+    private val chatUsageDao = app.database.chatUsageDao()
     private val settings = app.settingsRepository
 
     val rules: StateFlow<List<FilterRuleEntity>> = ruleDao.observeAll()
@@ -62,6 +76,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isAccessibilityConnected: StateFlow<Boolean> = NotifocusAutoInstallService.isConnected
     val isPushConnected: StateFlow<Boolean> = AutoInstallCoordinator.pushConnected
     val updateStatus: StateFlow<String> = AutoInstallCoordinator.statusMessage
+    val lastChatSnapshot: StateFlow<ChatInspectorSnapshot?> = app.chatUsageTracker.lastSnapshot
+
+    private val _selectedUsageRange = MutableStateFlow(UsageTimeRange.TODAY)
+    val selectedUsageRange: StateFlow<UsageTimeRange> = _selectedUsageRange.asStateFlow()
+
+    val chatUsageItems: StateFlow<List<ChatUsageSummary>> = _selectedUsageRange
+        .flatMapLatest { range ->
+            when (range) {
+                UsageTimeRange.TODAY -> {
+                    val todayKey = ChatUsageTracker.formatDateKey(System.currentTimeMillis())
+                    chatUsageDao.observeUsageSince(todayKey)
+                }
+                UsageTimeRange.LAST_7_DAYS -> {
+                    val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -6) }
+                    val startKey = ChatUsageTracker.formatDateKey(cal.timeInMillis)
+                    chatUsageDao.observeUsageSince(startKey)
+                }
+                UsageTimeRange.ALL_TIME -> chatUsageDao.observeAllUsage()
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -115,6 +150,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllLogs() {
         viewModelScope.launch(Dispatchers.IO) {
             logDao.deleteAll()
+        }
+    }
+
+    fun selectUsageRange(range: UsageTimeRange) {
+        _selectedUsageRange.value = range
+    }
+
+    fun deleteChatUsage(packageName: String, chatName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            chatUsageDao.deleteChat(packageName, chatName)
+        }
+    }
+
+    fun clearAllUsage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            chatUsageDao.deleteAll()
         }
     }
 

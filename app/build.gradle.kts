@@ -13,8 +13,8 @@ android {
         applicationId = "com.notifocus.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 4
-        versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1.0"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 5
+        versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.0"
 
         val ntfyTopic = (System.getenv("NTFY_TOPIC") ?: "").replace("\"", "")
         buildConfigField("String", "NTFY_TOPIC", "\"$ntfyTopic\"")
