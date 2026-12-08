@@ -36,6 +36,7 @@ class NotifocusListenerService : NotificationListenerService() {
     private val recentLogTimestamps = ConcurrentHashMap<String, Long>()
     private val recentlyClearedGroups = ConcurrentHashMap<String, Long>()
     private val recentlyCancelledChildKeys = ConcurrentHashMap<String, Long>()
+    private val recentCountedNotifications = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
         super.onCreate()
@@ -68,27 +69,55 @@ class NotifocusListenerService : NotificationListenerService() {
         if (sbn == null) return
         if (sbn.packageName == packageName) return
 
+        val app = application as NotifocusApp
+        app.powerStatsMonitor.recordNotificationEvent()
+
         // Detect WhatsApp / Instagram incoming & ongoing calls independently of master filter toggle
         inspectVoipCallNotification(sbn)
-
-        if (!masterEnabled.get()) return
-
-        val rules = cachedRules.get()
-        if (rules.isEmpty()) return
 
         val startNanos = System.nanoTime()
         val now = System.currentTimeMillis()
         val extracted = NotificationContentExtractor.extract(sbn)
 
+        val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val rules = if (masterEnabled.get()) cachedRules.get() else emptyList()
+
         // Handle app-posted group summaries (e.g., WhatsApp "X new messages" shell)
-        // so no dead residual summary remains once all targeted child notifications are cleared,
-        // while keeping the summary intact whenever other people still have unread notifications.
         if (extracted.isGroupSummary) {
-            handleGroupSummary(sbn, extracted, rules, now)
+            if (rules.isNotEmpty()) {
+                handleGroupSummary(sbn, extracted, rules, now)
+            }
             return
         }
 
-        val matchedRule = NotificationMatcher.findMatchingRule(extracted, rules) ?: return
+        val matchedRule = if (rules.isNotEmpty()) {
+            NotificationMatcher.findMatchingRule(extracted, rules)
+        } else {
+            null
+        }
+
+        // Track every non-ongoing notification in Digital Wellbeing stats (deduped by key+postTime)
+        if (!isOngoing) {
+            val countKey = "${sbn.key}|${sbn.postTime}"
+            val prevCounted = recentCountedNotifications[countKey]
+            if (prevCounted == null) {
+                recentCountedNotifications[countKey] = now
+                val pkg = sbn.packageName
+                serviceScope.launch {
+                    val appName = resolveAppName(pkg)
+                    app.appWellbeingTracker.onNotificationReceived(
+                        packageName = pkg,
+                        appName = appName,
+                        wasCleared = matchedRule != null
+                    )
+                }
+            }
+        }
+
+        if (matchedRule == null) {
+            pruneCaches(now)
+            return
+        }
 
         // Cancel immediately on the fast path before doing any I/O
         runCatching { cancelNotification(sbn.key) }
@@ -111,7 +140,6 @@ class NotifocusListenerService : NotificationListenerService() {
         pruneCaches(now)
 
         val pkg = extracted.packageName
-        val app = application as NotifocusApp
         serviceScope.launch {
             val appName = resolveAppName(pkg)
             app.database.clearedLogDao().insert(
@@ -259,6 +287,9 @@ class NotifocusListenerService : NotificationListenerService() {
         }
         if (recentlyCancelledChildKeys.size > 64) {
             recentlyCancelledChildKeys.entries.removeIf { (_, ts) -> now - ts > CHILD_CANCEL_GRACE_MS * 2 }
+        }
+        if (recentCountedNotifications.size > 128) {
+            recentCountedNotifications.entries.removeIf { (_, ts) -> now - ts > 60_000L }
         }
     }
 

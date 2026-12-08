@@ -6,6 +6,8 @@ import com.notifocus.app.data.NotifocusDatabase
 import com.notifocus.app.data.SettingsRepository
 import com.notifocus.app.updater.InstantUpdateManager
 import com.notifocus.app.usage.ChatUsageTracker
+import com.notifocus.app.wellbeing.AppWellbeingTracker
+import com.notifocus.app.wellbeing.PowerStatsMonitor
 
 class NotifocusApp : Application() {
 
@@ -15,6 +17,10 @@ class NotifocusApp : Application() {
 
     val settingsRepository: SettingsRepository by lazy {
         SettingsRepository(this)
+    }
+
+    val powerStatsMonitor: PowerStatsMonitor by lazy {
+        PowerStatsMonitor(this)
     }
 
     val instantUpdateManager: InstantUpdateManager by lazy {
@@ -29,6 +35,14 @@ class NotifocusApp : Application() {
         )
     }
 
+    val appWellbeingTracker: AppWellbeingTracker by lazy {
+        AppWellbeingTracker(
+            context = this,
+            wellbeingDao = database.wellbeingDao(),
+            powerMonitor = powerStatsMonitor
+        )
+    }
+
     val callTrackerManager: CallTrackerManager by lazy {
         CallTrackerManager(
             context = this,
@@ -40,7 +54,8 @@ class NotifocusApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instantUpdateManager.start()
-        // Initialize call tracker so settings flow is warm
+        powerStatsMonitor
+        appWellbeingTracker
         callTrackerManager
     }
 }

@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.notifocus.app.NotifocusApp
 import com.notifocus.app.usage.ChatScreenDetector
 import com.notifocus.app.usage.ChatUsageTracker
+import com.notifocus.app.wellbeing.AppWellbeingTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,55 +21,94 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+data class InstallerInspectorSnapshot(
+    val timestampMs: Long,
+    val packageName: String,
+    val nodeSummary: String
+)
+
 class NotifocusAutoInstallService : AccessibilityService() {
 
     private val lastClickMs = AtomicLong(0L)
     private val lastChatInspectMs = AtomicLong(0L)
     private val screenReceiverRegistered = AtomicBoolean(false)
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                chatTracker()?.stopAndFlush()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    chatTracker()?.stopAndFlush()
+                    wellbeingTracker()?.onScreenOff()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    wellbeingTracker()?.onScreenOn()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    wellbeingTracker()?.onDeviceUnlocked()
+                }
             }
         }
     }
 
-    private fun chatTracker(): ChatUsageTracker? {
-        return (application as? NotifocusApp)?.chatUsageTracker
-    }
+    private fun appOrNull(): NotifocusApp? = application as? NotifocusApp
+    private fun chatTracker(): ChatUsageTracker? = appOrNull()?.chatUsageTracker
+    private fun wellbeingTracker(): AppWellbeingTracker? = appOrNull()?.appWellbeingTracker
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
         _isConnected.value = true
-        registerScreenOffReceiver()
+        registerScreenReceiver()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        appOrNull()?.powerStatsMonitor?.recordAccessibilityEvent()
 
         val eventPkg = event.packageName?.toString().orEmpty()
 
-        // 1) Scoped auto-tapper for Notifocus self-updates
-        if (AutoInstallCoordinator.isArmed() && eventPkg in PACKAGE_INSTALLER_PACKAGES) {
-            handleAutoInstallEvent()
-            return
+        // 1) Scoped auto-tapper + diagnostic snapshot for Notifocus self-updates (active 45s only)
+        if (AutoInstallCoordinator.isArmed() && eventPkg != packageName && eventPkg.isNotEmpty()) {
+            handleAutoInstallEvent(eventPkg)
         }
 
-        // 2) Per-chat usage tracking for WhatsApp & Instagram
+        // 2) Full Digital Wellbeing: track foreground app changes on window state change
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty().ifBlank { eventPkg }
+            if (activePkg.isNotEmpty()) {
+                wellbeingTracker()?.onForegroundAppChanged(activePkg)
+            }
+        }
+
+        // 3) Per-chat usage & sent-message tracking for WhatsApp & Instagram
         handleChatUsageEvent(event, eventPkg)
     }
 
-    private fun handleAutoInstallEvent() {
+    private fun handleAutoInstallEvent(eventPkg: String) {
+        val roots = collectCandidateRoots()
+        if (roots.isEmpty()) return
+
+        // Always capture a lightweight diagnostic snapshot while armed so the user can copy it if OEM blocks tap
+        val isInstallerLike = isLikelyInstallerPackage(eventPkg) ||
+            roots.any { isLikelyInstallerPackage(it.packageName?.toString().orEmpty()) } ||
+            roots.any { containsNotifocusText(it) }
+
+        if (!isInstallerLike) return
+
+        captureInstallerSnapshot(eventPkg, roots)
+
         val now = System.currentTimeMillis()
         if (now - lastClickMs.get() < CLICK_DEBOUNCE_MS) return
 
-        val roots = collectCandidateRoots()
         for (root in roots) {
             if (tryClickMatchingButton(root, INSTALL_LABELS)) {
                 lastClickMs.set(now)
                 AutoInstallCoordinator.setStatus("Auto-tapped Update/Install")
+                return
+            }
+            if (containsNotifocusText(root) && tryClickByViewId(root, INSTALL_BUTTON_IDS)) {
+                lastClickMs.set(now)
+                AutoInstallCoordinator.setStatus("Auto-tapped Installer Button")
                 return
             }
             if (tryClickMatchingButton(root, DONE_LABELS)) {
@@ -78,6 +118,92 @@ class NotifocusAutoInstallService : AccessibilityService() {
                 return
             }
         }
+    }
+
+    private fun isLikelyInstallerPackage(pkg: String): Boolean {
+        if (pkg.isEmpty()) return false
+        val lower = pkg.lowercase()
+        return lower in PACKAGE_INSTALLER_PACKAGES ||
+            lower.contains("packageinstaller") ||
+            lower.contains("appinstaller") ||
+            lower.contains("appdetail") ||
+            lower.contains("securitycenter")
+    }
+
+    private fun containsNotifocusText(root: AccessibilityNodeInfo): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 80) {
+            val node = queue.removeFirst()
+            visited++
+            val t = node.text?.toString().orEmpty()
+            val d = node.contentDescription?.toString().orEmpty()
+            if (t.contains("notifocus", ignoreCase = true) || d.contains("notifocus", ignoreCase = true)) {
+                return true
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
+    }
+
+    private fun captureInstallerSnapshot(eventPkg: String, roots: List<AccessibilityNodeInfo>) {
+        val lines = ArrayList<String>(28)
+        for (root in roots) {
+            val rootPkg = root.packageName?.toString().orEmpty()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 120 && lines.size < 26) {
+                val node = queue.removeFirst()
+                visited++
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val id = node.viewIdResourceName.orEmpty().substringAfter(":id/", "")
+                val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
+                if (text.isNotEmpty() || desc.isNotEmpty() || node.isClickable) {
+                    lines.add(
+                        "[$rootPkg] $cls id=$id click=${node.isClickable} text=\"${text.take(36)}\" desc=\"${desc.take(30)}\""
+                    )
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+        if (lines.isNotEmpty()) {
+            _lastInstallerSnapshot.value = InstallerInspectorSnapshot(
+                timestampMs = System.currentTimeMillis(),
+                packageName = eventPkg,
+                nodeSummary = lines.joinToString("\n")
+            )
+        }
+    }
+
+    private fun tryClickByViewId(root: AccessibilityNodeInfo, ids: Set<String>): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 120) {
+            val node = queue.removeFirst()
+            visited++
+            val resId = node.viewIdResourceName.orEmpty()
+            val shortId = resId.substringAfter(":id/", "")
+            if (resId in ids || shortId in ids) {
+                val clickable = findClickableSelfOrParent(node)
+                if (clickable != null && clickable.isEnabled) {
+                    if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
     }
 
     private fun handleChatUsageEvent(event: AccessibilityEvent, eventPkg: String) {
@@ -154,9 +280,11 @@ class NotifocusAutoInstallService : AccessibilityService() {
     ): Boolean {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
+        var visited = 0
 
-        while (queue.isNotEmpty()) {
+        while (queue.isNotEmpty() && visited < 150) {
             val node = queue.removeFirst()
+            visited++
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
 
@@ -183,7 +311,7 @@ class NotifocusAutoInstallService : AccessibilityService() {
     private fun findClickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
-        while (current != null && depth < 4) {
+        while (current != null && depth < 5) {
             if (current.isClickable) return current
             current = current.parent
             depth++
@@ -191,21 +319,25 @@ class NotifocusAutoInstallService : AccessibilityService() {
         return null
     }
 
-    private fun registerScreenOffReceiver() {
+    private fun registerScreenReceiver() {
         if (!screenReceiverRegistered.compareAndSet(false, true)) return
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
-                registerReceiver(screenOffReceiver, filter)
+                registerReceiver(screenReceiver, filter)
             }
         }
     }
 
-    private fun unregisterScreenOffReceiver() {
+    private fun unregisterScreenReceiver() {
         if (!screenReceiverRegistered.compareAndSet(true, false)) return
-        runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
     }
 
     override fun onInterrupt() {
@@ -214,7 +346,7 @@ class NotifocusAutoInstallService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         chatTracker()?.stopAndFlush()
-        unregisterScreenOffReceiver()
+        unregisterScreenReceiver()
         _isConnected.value = false
         instanceRef = WeakReference(null)
         return super.onUnbind(intent)
@@ -222,7 +354,7 @@ class NotifocusAutoInstallService : AccessibilityService() {
 
     override fun onDestroy() {
         chatTracker()?.stopAndFlush()
-        unregisterScreenOffReceiver()
+        unregisterScreenReceiver()
         _isConnected.value = false
         instanceRef = WeakReference(null)
         super.onDestroy()
@@ -236,16 +368,31 @@ class NotifocusAutoInstallService : AccessibilityService() {
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
             "com.miui.packageinstaller",
+            "com.miui.securitycenter",
             "com.samsung.android.packageinstaller",
             "com.oplus.appdetail",
-            "com.coloros.appdetail"
+            "com.oplus.packageinstaller",
+            "com.coloros.appdetail",
+            "com.vivo.appinstaller",
+            "com.huawei.appmarket"
         )
 
         private val INSTALL_LABELS = setOf(
             "Update",
             "Install",
             "Install anyway",
-            "Continue"
+            "Continue",
+            "Continue installing",
+            "Update anyway",
+            "Allow"
+        )
+
+        private val INSTALL_BUTTON_IDS = setOf(
+            "android:id/button1",
+            "button1",
+            "ok_button",
+            "install_button",
+            "btn_install"
         )
 
         private val DONE_LABELS = setOf(
@@ -258,10 +405,9 @@ class NotifocusAutoInstallService : AccessibilityService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-        /**
-         * Launches the PackageInstaller intent from the AccessibilityService context when bound,
-         * which is exempt from Android 10+ Background Activity Launch restrictions.
-         */
+        private val _lastInstallerSnapshot = MutableStateFlow<InstallerInspectorSnapshot?>(null)
+        val lastInstallerSnapshot: StateFlow<InstallerInspectorSnapshot?> = _lastInstallerSnapshot.asStateFlow()
+
         fun launchInstallIntent(intent: Intent): Boolean {
             val service = instanceRef.get() ?: return false
             return runCatching {

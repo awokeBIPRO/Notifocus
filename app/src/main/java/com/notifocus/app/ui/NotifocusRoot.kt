@@ -100,11 +100,18 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     val isPushConnected by viewModel.isPushConnected.collectAsStateWithLifecycle()
     val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val appUsageItems by viewModel.appUsageItems.collectAsStateWithLifecycle()
+    val appSessions by viewModel.appSessions.collectAsStateWithLifecycle()
+    val hourlyUsage by viewModel.hourlyUsage.collectAsStateWithLifecycle()
+    val unlockCount by viewModel.unlockCount.collectAsStateWithLifecycle()
+    val deviceEvents by viewModel.deviceEvents.collectAsStateWithLifecycle()
+    val notificationStats by viewModel.notificationStats.collectAsStateWithLifecycle()
     val usageItems by viewModel.chatUsageItems.collectAsStateWithLifecycle()
     val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
     val chatActivityEvents by viewModel.chatActivityEvents.collectAsStateWithLifecycle()
     val selectedUsageRange by viewModel.selectedUsageRange.collectAsStateWithLifecycle()
     val lastChatSnapshot by viewModel.lastChatSnapshot.collectAsStateWithLifecycle()
+    val lastInstallerSnapshot by viewModel.lastInstallerSnapshot.collectAsStateWithLifecycle()
     val callRecords by viewModel.callRecords.collectAsStateWithLifecycle()
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
 
@@ -170,6 +177,12 @@ fun NotifocusRoot(viewModel: MainViewModel) {
             }
             composable(NavTab.USAGE.route) {
                 UsageScreen(
+                    appUsageItems = appUsageItems,
+                    appSessions = appSessions,
+                    hourlyUsage = hourlyUsage,
+                    unlockCount = unlockCount,
+                    deviceEvents = deviceEvents,
+                    notificationStats = notificationStats,
                     usageItems = usageItems,
                     chatSessions = chatSessions,
                     chatActivityEvents = chatActivityEvents,
@@ -213,6 +226,8 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                     isPushConnected = isPushConnected,
                     updateStatus = updateStatus,
                     lastChatSnapshot = lastChatSnapshot,
+                    lastInstallerSnapshot = lastInstallerSnapshot,
+                    onCapturePowerSnapshot = viewModel::capturePowerSnapshot,
                     onMasterToggle = viewModel::setMasterEnabled,
                     onAutoUpdateToggle = viewModel::setAutoUpdateEnabled,
                     onCallRecordingToggle = viewModel::setCallRecordingEnabled,

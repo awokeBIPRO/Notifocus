@@ -43,7 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.notifocus.app.BuildConfig
 import com.notifocus.app.service.NotifocusListenerService
+import com.notifocus.app.updater.InstallerInspectorSnapshot
 import com.notifocus.app.usage.ChatInspectorSnapshot
+import com.notifocus.app.usage.DurationFormatter
+import com.notifocus.app.wellbeing.PowerSnapshot
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +64,8 @@ fun SettingsScreen(
     isPushConnected: Boolean,
     updateStatus: String,
     lastChatSnapshot: ChatInspectorSnapshot?,
+    lastInstallerSnapshot: InstallerInspectorSnapshot?,
+    onCapturePowerSnapshot: () -> PowerSnapshot,
     onMasterToggle: (Boolean) -> Unit,
     onAutoUpdateToggle: (Boolean) -> Unit,
     onCallRecordingToggle: (Boolean) -> Unit,
@@ -68,6 +74,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var aliasInput by remember { mutableStateOf(deviceAlias) }
+    var powerSnapshot by remember { mutableStateOf(onCapturePowerSnapshot()) }
     LaunchedEffect(deviceAlias) {
         aliasInput = deviceAlias
     }
@@ -256,6 +263,82 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Check & Install Update Now")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val snap = lastInstallerSnapshot
+                            if (snap == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Trigger an update first so the installer dialog is captured",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val text = buildString {
+                                    appendLine("installerPkg=${snap.packageName}")
+                                    appendLine("--- installer nodes ---")
+                                    appendLine(snap.nodeSummary)
+                                }
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Installer Snapshot", text))
+                                Toast.makeText(context, "Copied package installer snapshot", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Copy Last Installer Snapshot")
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Notifocus Battery & Power Monitor",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        OutlinedButton(onClick = { powerSnapshot = onCapturePowerSnapshot() }) {
+                            Text("Refresh")
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Process Uptime: ${DurationFormatter.format(powerSnapshot.uptimeMs)}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "App CPU Used: ${powerSnapshot.appCpuMs} ms (${String.format(Locale.US, "%.3f", powerSnapshot.cpuUsagePercent)}% of uptime)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Est. Notifocus Drain: ${String.format(Locale.US, "%.2f", powerSnapshot.estimatedDrainMah)} mAh (~${String.format(Locale.US, "%.3f", powerSnapshot.estimatedPercentPerHour)}%/hr)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Events Handled: ${powerSnapshot.accessibilityEvents} UI • ${powerSnapshot.notificationEvents} Notifs • ${powerSnapshot.dbWrites} DB writes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (powerSnapshot.batteryLevelPercent >= 0) {
+                        val currentText = powerSnapshot.deviceCurrentMa?.let {
+                            " • Live draw: ${String.format(Locale.US, "%.0f", kotlin.math.abs(it))} mA"
+                        }.orEmpty()
+                        Text(
+                            text = "Device Battery: ${powerSnapshot.batteryLevelPercent}%$currentText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
