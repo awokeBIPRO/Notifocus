@@ -8,16 +8,18 @@ object NotificationMatcher {
 
     /**
      * Returns the first enabled rule matching [notification], or null if none match.
-     * Group summary notifications are never matched so other people's messages are not cleared.
+     * By default, group summary notifications are skipped; pass [allowGroupSummary] = true
+     * only when checking whether an orphaned group summary can be safely dismissed.
      */
     fun findMatchingRule(
         notification: ExtractedNotification,
-        rules: List<FilterRuleEntity>
+        rules: List<FilterRuleEntity>,
+        allowGroupSummary: Boolean = false
     ): FilterRuleEntity? {
-        if (notification.isGroupSummary) return null
+        if (notification.isGroupSummary && !allowGroupSummary) return null
 
         for (rule in rules) {
-            if (matchesRule(notification, rule)) {
+            if (matchesRule(notification, rule, allowGroupSummary)) {
                 return rule
             }
         }
@@ -26,10 +28,11 @@ object NotificationMatcher {
 
     fun matchesRule(
         notification: ExtractedNotification,
-        rule: FilterRuleEntity
+        rule: FilterRuleEntity,
+        allowGroupSummary: Boolean = false
     ): Boolean {
         if (!rule.enabled) return false
-        if (notification.isGroupSummary) return false
+        if (notification.isGroupSummary && !allowGroupSummary) return false
         if (rule.ignoreOngoing && notification.isOngoing) return false
 
         val query = rule.matchQuery.trim()

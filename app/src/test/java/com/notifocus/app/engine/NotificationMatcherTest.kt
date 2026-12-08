@@ -89,6 +89,10 @@ class NotificationMatcherTest {
         )
 
         assertNull(NotificationMatcher.findMatchingRule(summary, listOf(rule)))
+        assertEquals(
+            rule,
+            NotificationMatcher.findMatchingRule(summary, listOf(rule), allowGroupSummary = true)
+        )
     }
 
     @Test

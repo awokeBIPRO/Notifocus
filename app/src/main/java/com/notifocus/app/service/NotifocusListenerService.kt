@@ -1,5 +1,6 @@
 package com.notifocus.app.service
 
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import com.notifocus.app.NotifocusApp
 import com.notifocus.app.data.AppPresets
 import com.notifocus.app.data.ClearedLogEntity
 import com.notifocus.app.data.FilterRuleEntity
+import com.notifocus.app.engine.ExtractedNotification
 import com.notifocus.app.engine.NotificationContentExtractor
 import com.notifocus.app.engine.NotificationMatcher
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +33,8 @@ class NotifocusListenerService : NotificationListenerService() {
     private val cachedRules = AtomicReference<List<FilterRuleEntity>>(emptyList())
     private val masterEnabled = AtomicBoolean(true)
     private val recentLogTimestamps = ConcurrentHashMap<String, Long>()
+    private val recentlyClearedGroups = ConcurrentHashMap<String, Long>()
+    private val recentlyCancelledChildKeys = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
         super.onCreate()
@@ -68,14 +72,30 @@ class NotifocusListenerService : NotificationListenerService() {
         if (rules.isEmpty()) return
 
         val startNanos = System.nanoTime()
+        val now = System.currentTimeMillis()
         val extracted = NotificationContentExtractor.extract(sbn)
+
+        // Handle app-posted group summaries (e.g., WhatsApp "X new messages" shell)
+        // so no dead residual summary remains once all targeted child notifications are cleared,
+        // while keeping the summary intact whenever other people still have unread notifications.
+        if (extracted.isGroupSummary) {
+            handleGroupSummary(sbn, extracted, rules, now)
+            return
+        }
+
         val matchedRule = NotificationMatcher.findMatchingRule(extracted, rules) ?: return
 
         // Cancel immediately on the fast path before doing any I/O
         runCatching { cancelNotification(sbn.key) }
 
         val latencyMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
-        val now = System.currentTimeMillis()
+        recentlyCancelledChildKeys[sbn.key] = now
+        val groupKey = sbn.groupKey
+        if (!groupKey.isNullOrEmpty()) {
+            recentlyClearedGroups[groupKey] = now
+            cancelOrphanedGroupSummary(sbn.packageName, groupKey, rules, now)
+        }
+
         val dedupKey = "${sbn.key}|${extracted.displaySender}|${extracted.displayContent}"
 
         val lastLogged = recentLogTimestamps[dedupKey]
@@ -83,7 +103,7 @@ class NotifocusListenerService : NotificationListenerService() {
             return
         }
         recentLogTimestamps[dedupKey] = now
-        pruneDedupCache(now)
+        pruneCaches(now)
 
         val pkg = extracted.packageName
         val app = application as NotifocusApp
@@ -105,6 +125,75 @@ class NotifocusListenerService : NotificationListenerService() {
         }
     }
 
+    private fun handleGroupSummary(
+        summarySbn: StatusBarNotification,
+        extracted: ExtractedNotification,
+        rules: List<FilterRuleEntity>,
+        now: Long
+    ) {
+        val groupKey = summarySbn.groupKey ?: return
+        val wasGroupRecentlyCleared = recentlyClearedGroups[groupKey]?.let {
+            (now - it) < GROUP_CLEAR_WINDOW_MS
+        } ?: false
+        val summaryMatchesRule = NotificationMatcher.findMatchingRule(
+            notification = extracted,
+            rules = rules,
+            allowGroupSummary = true
+        ) != null
+
+        if (!wasGroupRecentlyCleared && !summaryMatchesRule) return
+
+        if (!hasOtherNonMatchingChildren(summarySbn.packageName, groupKey, rules, now)) {
+            runCatching { cancelNotification(summarySbn.key) }
+        }
+    }
+
+    private fun cancelOrphanedGroupSummary(
+        pkg: String,
+        groupKey: String,
+        rules: List<FilterRuleEntity>,
+        now: Long
+    ) {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        if (hasOtherNonMatchingChildren(pkg, groupKey, rules, now, active)) return
+
+        for (candidate in active) {
+            if (candidate.packageName == pkg &&
+                candidate.groupKey == groupKey &&
+                (candidate.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            ) {
+                runCatching { cancelNotification(candidate.key) }
+            }
+        }
+    }
+
+    private fun hasOtherNonMatchingChildren(
+        pkg: String,
+        groupKey: String,
+        rules: List<FilterRuleEntity>,
+        now: Long,
+        activeList: Array<StatusBarNotification>? = null
+    ): Boolean {
+        val active = activeList ?: runCatching { activeNotifications }.getOrNull() ?: return false
+        for (other in active) {
+            if (other.packageName != pkg) continue
+            if (other.groupKey != groupKey) continue
+            if ((other.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+
+            // Ignore child notifications we just cancelled (cancelNotification is async IPC)
+            val cancelledAt = recentlyCancelledChildKeys[other.key]
+            if (cancelledAt != null && (now - cancelledAt) < CHILD_CANCEL_GRACE_MS) {
+                continue
+            }
+
+            val otherExtracted = NotificationContentExtractor.extract(other)
+            if (NotificationMatcher.findMatchingRule(otherExtracted, rules) == null) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun resolveAppName(pkg: String): String {
         AppPresets.knownLabel(pkg)?.let { return it }
         return runCatching {
@@ -118,9 +207,15 @@ class NotifocusListenerService : NotificationListenerService() {
         }.getOrDefault(pkg)
     }
 
-    private fun pruneDedupCache(now: Long) {
+    private fun pruneCaches(now: Long) {
         if (recentLogTimestamps.size > 64) {
             recentLogTimestamps.entries.removeIf { (_, ts) -> now - ts > DEDUP_WINDOW_MS * 4 }
+        }
+        if (recentlyClearedGroups.size > 32) {
+            recentlyClearedGroups.entries.removeIf { (_, ts) -> now - ts > GROUP_CLEAR_WINDOW_MS * 2 }
+        }
+        if (recentlyCancelledChildKeys.size > 64) {
+            recentlyCancelledChildKeys.entries.removeIf { (_, ts) -> now - ts > CHILD_CANCEL_GRACE_MS * 2 }
         }
     }
 
@@ -132,6 +227,8 @@ class NotifocusListenerService : NotificationListenerService() {
 
     companion object {
         private const val DEDUP_WINDOW_MS = 1_500L
+        private const val GROUP_CLEAR_WINDOW_MS = 5_000L
+        private const val CHILD_CANCEL_GRACE_MS = 3_000L
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
