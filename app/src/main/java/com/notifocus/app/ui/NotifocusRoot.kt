@@ -37,6 +37,7 @@ import com.notifocus.app.service.NotifocusListenerService
 import com.notifocus.app.ui.screens.LogsScreen
 import com.notifocus.app.ui.screens.RulesScreen
 import com.notifocus.app.ui.screens.SettingsScreen
+import com.notifocus.app.updater.NotifocusAutoInstallService
 
 private enum class NavTab(
     val route: String,
@@ -60,6 +61,12 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     var isBatteryUnrestricted by remember {
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
+    var canInstallUnknownApps by remember {
+        mutableStateOf(context.packageManager.canRequestPackageInstalls())
+    }
+    var isAccessibilityEnabled by remember {
+        mutableStateOf(NotifocusAutoInstallService.isEnabled(context))
+    }
 
     // Re-check permissions whenever the user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -67,6 +74,8 @@ fun NotifocusRoot(viewModel: MainViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = NotifocusListenerService.isPermissionGranted(context)
                 isBatteryUnrestricted = isIgnoringBatteryOptimizations(context)
+                canInstallUnknownApps = context.packageManager.canRequestPackageInstalls()
+                isAccessibilityEnabled = NotifocusAutoInstallService.isEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -77,7 +86,12 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val totalCleared by viewModel.totalCleared.collectAsStateWithLifecycle()
     val masterEnabled by viewModel.masterEnabled.collectAsStateWithLifecycle()
+    val autoUpdateEnabled by viewModel.autoUpdateEnabled.collectAsStateWithLifecycle()
+    val deviceAlias by viewModel.deviceAlias.collectAsStateWithLifecycle()
     val isConnected by viewModel.isServiceConnected.collectAsStateWithLifecycle()
+    val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
+    val isPushConnected by viewModel.isPushConnected.collectAsStateWithLifecycle()
+    val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -151,10 +165,18 @@ fun NotifocusRoot(viewModel: MainViewModel) {
             composable(NavTab.SETTINGS.route) {
                 SettingsScreen(
                     masterEnabled = masterEnabled,
+                    autoUpdateEnabled = autoUpdateEnabled,
+                    deviceAlias = deviceAlias,
                     hasNotificationAccess = hasNotificationAccess,
                     isBatteryUnrestricted = isBatteryUnrestricted,
                     isServiceConnected = isConnected,
-                    onMasterToggle = viewModel::setMasterEnabled
+                    canInstallUnknownApps = canInstallUnknownApps,
+                    isAccessibilityEnabled = isAccessibilityEnabled || isAccessibilityConnected,
+                    isPushConnected = isPushConnected,
+                    updateStatus = updateStatus,
+                    onMasterToggle = viewModel::setMasterEnabled,
+                    onAutoUpdateToggle = viewModel::setAutoUpdateEnabled,
+                    onSaveDeviceAlias = viewModel::setDeviceAlias
                 )
             }
         }

@@ -18,13 +18,33 @@ on:
           - both
           - debug
           - release
+      publish_and_push:
+        description: "Publish GitHub Release (.apk) & instant-push to devices"
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release tag (e.g. v1.1.0; auto-generated if empty)"
+        required: false
+        default: ""
+        type: string
+      target_devices:
+        description: "Target devices ('all' or comma-separated Device IDs)"
+        required: true
+        default: "all"
+        type: string
+      force_install:
+        description: "Force reinstall even if same versionCode"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: Test & Build APK
+    name: Test, Build & Push APK
     runs-on: ubuntu-latest
 
     steps:
@@ -42,7 +62,33 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          VERSION_CODE=$(grep -oP 'versionCode\s*=.*?(\d+)\s*$' app/build.gradle.kts | grep -oP '\d+$' | head -n1)
+          VERSION_NAME=$(grep -oP 'versionName\s*=.*?"([^"]+)"\s*$' app/build.gradle.kts | grep -oP '"[^"]+"$' | tr -d '"' | head -n1)
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            SHOULD_PUBLISH="true"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish_and_push }}" == "true" ]]; then
+            TAG="${{ inputs.release_tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+            fi
+            SHOULD_PUBLISH="true"
+          else
+            TAG=""
+            SHOULD_PUBLISH="false"
+          fi
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}, tag=${TAG}, publish=${SHOULD_PUBLISH}"
+
       - name: Run unit tests
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Decode Signing Keystore (if configured)
@@ -60,6 +106,7 @@ jobs:
       - name: Build Debug APK
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'both' || inputs.build_type == 'debug' }}
         env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           RELEASE_STORE_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && 'release.keystore' || '' }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -69,33 +116,90 @@ jobs:
       - name: Build Release APK
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'both' || inputs.build_type == 'release' }}
         env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           RELEASE_STORE_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && 'release.keystore' || '' }}
           RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
-      - name: Upload Debug APK
+      - name: Prepare clean APK filenames
+        run: |
+          mkdir -p dist
+          TAG_LABEL="${{ steps.meta.outputs.release_tag }}"
+          if [ -z "$TAG_LABEL" ]; then
+            TAG_LABEL="v${{ steps.meta.outputs.version_name }}"
+          fi
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/Notifocus-${TAG_LABEL}-release.apk"
+          fi
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/Notifocus-${TAG_LABEL}-debug.apk"
+          fi
+          ls -lh dist/
+
+      - name: Upload Debug APK artifact
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'both' || inputs.build_type == 'debug' }}
         uses: actions/upload-artifact@v4
         with:
           name: notifocus-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/*-debug.apk
           if-no-files-found: error
 
-      - name: Upload Release APK
+      - name: Upload Release APK artifact
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'both' || inputs.build_type == 'release' }}
         uses: actions/upload-artifact@v4
         with:
           name: notifocus-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: dist/*-release.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release with raw .apk files
+        if: ${{ steps.meta.outputs.should_publish == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: Notifocus ${{ steps.meta.outputs.release_tag }}
+          files: dist/*.apk
           generate_release_notes: true
+
+      - name: Send Instant Push to Devices (ntfy)
+        if: ${{ steps.meta.outputs.should_publish == 'true' }}
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          TARGET_DEVICES: ${{ inputs.target_devices || 'all' }}
+          FORCE_INSTALL: ${{ inputs.force_install || 'false' }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "NTFY_TOPIC secret not set; skipping instant push."
+            exit 0
+          fi
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          RELEASE_APK_URL="${BASE_URL}/Notifocus-${TAG}-release.apk"
+          DEBUG_APK_URL="${BASE_URL}/Notifocus-${TAG}-debug.apk"
+
+          PAYLOAD=$(jq -n \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg versionName "$VERSION_NAME" \
+            --arg apkUrl "$RELEASE_APK_URL" \
+            --arg debugApkUrl "$DEBUG_APK_URL" \
+            --arg targets "$TARGET_DEVICES" \
+            --argjson force "$FORCE_INSTALL" \
+            '{
+              versionCode: $versionCode,
+              versionName: $versionName,
+              apkUrl: $apkUrl,
+              debugApkUrl: $debugApkUrl,
+              targets: ($targets | split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))),
+              force: $force
+            }')
+
+          echo "Pushing update payload to ntfy topic..."
+          curl -fsSL -X POST "https://ntfy.sh/${NTFY_TOPIC}" \
+            -H "Title: Notifocus ${TAG}" \
+            -d "$PAYLOAD"
+          echo ""
+          echo "Instant push sent!"

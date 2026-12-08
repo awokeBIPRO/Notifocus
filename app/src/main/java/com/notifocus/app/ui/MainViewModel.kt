@@ -9,7 +9,10 @@ import androidx.lifecycle.viewModelScope
 import com.notifocus.app.NotifocusApp
 import com.notifocus.app.data.ClearedLogEntity
 import com.notifocus.app.data.FilterRuleEntity
+import com.notifocus.app.data.SettingsRepository
 import com.notifocus.app.service.NotifocusListenerService
+import com.notifocus.app.updater.AutoInstallCoordinator
+import com.notifocus.app.updater.NotifocusAutoInstallService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,7 +48,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val masterEnabled: StateFlow<Boolean> = settings.masterEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    val autoUpdateEnabled: StateFlow<Boolean> = settings.autoUpdateEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val deviceAlias: StateFlow<String> = settings.deviceAlias
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            SettingsRepository.defaultDeviceAlias()
+        )
+
     val isServiceConnected: StateFlow<Boolean> = NotifocusListenerService.isConnected
+    val isAccessibilityConnected: StateFlow<Boolean> = NotifocusAutoInstallService.isConnected
+    val isPushConnected: StateFlow<Boolean> = AutoInstallCoordinator.pushConnected
+    val updateStatus: StateFlow<String> = AutoInstallCoordinator.statusMessage
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -75,6 +91,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMasterEnabled(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             settings.setMasterEnabled(enabled)
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.setAutoUpdateEnabled(enabled)
+        }
+    }
+
+    fun setDeviceAlias(alias: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.setDeviceAlias(alias)
         }
     }
 

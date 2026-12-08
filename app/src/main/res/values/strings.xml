@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Notifocus</string>
     <string name="listener_service_name">Notifocus Auto-Clear Service</string>
+    <string name="accessibility_service_name">Notifocus Auto-Updater</string>
+    <string name="accessibility_service_description">Automatically taps Update/Install in Android Package Installer only during an active Notifocus self-update.</string>
 </resources>

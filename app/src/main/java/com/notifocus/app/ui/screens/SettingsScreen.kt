@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -21,11 +22,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,12 +45,24 @@ import com.notifocus.app.service.NotifocusListenerService
 @Composable
 fun SettingsScreen(
     masterEnabled: Boolean,
+    autoUpdateEnabled: Boolean,
+    deviceAlias: String,
     hasNotificationAccess: Boolean,
     isBatteryUnrestricted: Boolean,
     isServiceConnected: Boolean,
-    onMasterToggle: (Boolean) -> Unit
+    canInstallUnknownApps: Boolean,
+    isAccessibilityEnabled: Boolean,
+    isPushConnected: Boolean,
+    updateStatus: String,
+    onMasterToggle: (Boolean) -> Unit,
+    onAutoUpdateToggle: (Boolean) -> Unit,
+    onSaveDeviceAlias: (String) -> Unit
 ) {
     val context = LocalContext.current
+    var aliasInput by remember { mutableStateOf(deviceAlias) }
+    LaunchedEffect(deviceAlias) {
+        aliasInput = deviceAlias
+    }
 
     Scaffold(
         topBar = {
@@ -87,6 +106,109 @@ fun SettingsScreen(
                         checked = masterEnabled,
                         onCheckedChange = onMasterToggle
                     )
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Remote Auto-Update (Instant Push)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Zero-polling SSE stream • auto-downloads & taps Update",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoUpdateEnabled,
+                            onCheckedChange = onAutoUpdateToggle
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Instant Push: ${if (isPushConnected) "Connected" else "Disconnected"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Status: $updateStatus",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Install Unknown Apps: ${if (canInstallUnknownApps) "Allowed" else "Not allowed"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Auto-Tap Accessibility: ${if (isAccessibilityEnabled) "Enabled" else "Disabled"}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = aliasInput,
+                            onValueChange = { aliasInput = it },
+                            label = { Text("Device ID (for targeted push)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                onSaveDeviceAlias(aliasInput)
+                                Toast.makeText(context, "Device ID saved", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("Save")
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    if (!canInstallUnknownApps) {
+                        Button(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Allow Install Unknown Apps")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (isAccessibilityEnabled) "Accessibility Settings (Enabled)"
+                            else "Enable Auto-Tap Accessibility Service"
+                        )
+                    }
                 }
             }
 
@@ -178,15 +300,15 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "• 100% offline — Notifocus does not even request internet permission. All rules and notification logs stay strictly on your phone.\n" +
-                            "• Does not mute contacts or block app notifications — it only dismisses matching notifications in milliseconds.\n" +
-                            "• Tip: Set Notifocus to Unrestricted battery usage so Android never puts the listener service to sleep.",
+                        text = "• All notification rules and cleared logs stay strictly on your phone.\n" +
+                            "• Internet is used only for the private instant-push update stream and downloading your signed GitHub Release APKs.\n" +
+                            "• The Accessibility Service only activates during a 45-second window right when Notifocus launches its own update.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Notifocus v${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})",
+                        text = "Notifocus v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, ${BuildConfig.BUILD_TYPE})",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
