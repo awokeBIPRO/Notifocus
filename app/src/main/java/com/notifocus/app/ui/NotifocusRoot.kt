@@ -5,6 +5,7 @@ import android.os.PowerManager
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
@@ -35,6 +36,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.notifocus.app.service.NotifocusListenerService
+import com.notifocus.app.ui.screens.CallsScreen
 import com.notifocus.app.ui.screens.LogsScreen
 import com.notifocus.app.ui.screens.RulesScreen
 import com.notifocus.app.ui.screens.SettingsScreen
@@ -48,6 +50,7 @@ private enum class NavTab(
 ) {
     RULES("rules", "Rules", Icons.Default.FilterList),
     USAGE("usage", "Usage", Icons.Default.BarChart),
+    CALLS("calls", "Calls", Icons.Default.Call),
     LOGS("logs", "Logs", Icons.Default.History),
     SETTINGS("settings", "Settings", Icons.Default.Settings)
 }
@@ -90,6 +93,7 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     val totalCleared by viewModel.totalCleared.collectAsStateWithLifecycle()
     val masterEnabled by viewModel.masterEnabled.collectAsStateWithLifecycle()
     val autoUpdateEnabled by viewModel.autoUpdateEnabled.collectAsStateWithLifecycle()
+    val callRecordingEnabled by viewModel.callRecordingEnabled.collectAsStateWithLifecycle()
     val deviceAlias by viewModel.deviceAlias.collectAsStateWithLifecycle()
     val isConnected by viewModel.isServiceConnected.collectAsStateWithLifecycle()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
@@ -97,8 +101,12 @@ fun NotifocusRoot(viewModel: MainViewModel) {
     val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val usageItems by viewModel.chatUsageItems.collectAsStateWithLifecycle()
+    val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
+    val chatActivityEvents by viewModel.chatActivityEvents.collectAsStateWithLifecycle()
     val selectedUsageRange by viewModel.selectedUsageRange.collectAsStateWithLifecycle()
     val lastChatSnapshot by viewModel.lastChatSnapshot.collectAsStateWithLifecycle()
+    val callRecords by viewModel.callRecords.collectAsStateWithLifecycle()
+    val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
 
     Scaffold(
         bottomBar = {
@@ -163,11 +171,24 @@ fun NotifocusRoot(viewModel: MainViewModel) {
             composable(NavTab.USAGE.route) {
                 UsageScreen(
                     usageItems = usageItems,
+                    chatSessions = chatSessions,
+                    chatActivityEvents = chatActivityEvents,
                     selectedRange = selectedUsageRange,
                     isAccessibilityEnabled = isAccessibilityEnabled || isAccessibilityConnected,
                     onSelectRange = viewModel::selectUsageRange,
                     onDeleteChatUsage = viewModel::deleteChatUsage,
+                    onDeleteSession = viewModel::deleteChatSession,
+                    onDeleteActivityEvent = viewModel::deleteChatActivityEvent,
                     onClearAllUsage = viewModel::clearAllUsage
+                )
+            }
+            composable(NavTab.CALLS.route) {
+                CallsScreen(
+                    callRecords = callRecords,
+                    activeCall = activeCall,
+                    callRecordingEnabled = callRecordingEnabled,
+                    onDeleteCall = viewModel::deleteCallRecord,
+                    onClearAllCalls = viewModel::clearAllCallRecords
                 )
             }
             composable(NavTab.LOGS.route) {
@@ -182,6 +203,7 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                 SettingsScreen(
                     masterEnabled = masterEnabled,
                     autoUpdateEnabled = autoUpdateEnabled,
+                    callRecordingEnabled = callRecordingEnabled,
                     deviceAlias = deviceAlias,
                     hasNotificationAccess = hasNotificationAccess,
                     isBatteryUnrestricted = isBatteryUnrestricted,
@@ -193,7 +215,9 @@ fun NotifocusRoot(viewModel: MainViewModel) {
                     lastChatSnapshot = lastChatSnapshot,
                     onMasterToggle = viewModel::setMasterEnabled,
                     onAutoUpdateToggle = viewModel::setAutoUpdateEnabled,
-                    onSaveDeviceAlias = viewModel::setDeviceAlias
+                    onCallRecordingToggle = viewModel::setCallRecordingEnabled,
+                    onSaveDeviceAlias = viewModel::setDeviceAlias,
+                    onCheckUpdatesNow = viewModel::checkForUpdatesNow
                 )
             }
         }

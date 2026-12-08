@@ -20,6 +20,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val MASTER_ENABLED = booleanPreferencesKey("master_enabled")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val CALL_RECORDING_ENABLED = booleanPreferencesKey("call_recording_enabled")
         val DEVICE_ALIAS = stringPreferencesKey("device_alias")
         val LAST_PUSH_TIMESTAMP_SEC = longPreferencesKey("last_push_timestamp_sec")
     }
@@ -30,6 +31,10 @@ class SettingsRepository(private val context: Context) {
 
     val autoUpdateEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.AUTO_UPDATE_ENABLED] ?: true
+    }
+
+    val callRecordingEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CALL_RECORDING_ENABLED] ?: true
     }
 
     val deviceAlias: Flow<String> = context.dataStore.data.map { prefs ->
@@ -49,6 +54,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAutoUpdateEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_UPDATE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setCallRecordingEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CALL_RECORDING_ENABLED] = enabled
         }
     }
 

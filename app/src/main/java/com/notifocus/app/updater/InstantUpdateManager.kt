@@ -30,6 +30,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class InstantUpdateManager(
     private val context: Context,
@@ -40,6 +41,7 @@ class InstantUpdateManager(
     private val downloading = AtomicBoolean(false)
     private val unlockReceiverRegistered = AtomicBoolean(false)
     private val reconnectAttempts = AtomicInteger(0)
+    private val lastCatchUpMs = AtomicLong(0L)
 
     @Volatile
     private var currentEventSource: EventSource? = null
@@ -57,6 +59,7 @@ class InstantUpdateManager(
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // Infinite timeout for persistent SSE stream
+            .pingInterval(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -73,12 +76,17 @@ class InstantUpdateManager(
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != Intent.ACTION_USER_PRESENT) return
-            unregisterUnlockReceiver()
-            val pendingPath = AutoInstallCoordinator.consumePendingApkPath() ?: return
-            val apkFile = File(pendingPath)
-            if (apkFile.exists()) {
-                AutoInstallCoordinator.setStatus("Screen unlocked — launching installer...")
-                launchInstaller(apkFile)
+            val pendingPath = AutoInstallCoordinator.consumePendingApkPath()
+            if (pendingPath != null) {
+                val apkFile = File(pendingPath)
+                if (apkFile.exists()) {
+                    AutoInstallCoordinator.setStatus("Screen unlocked — launching installer...")
+                    launchInstaller(apkFile)
+                    return
+                }
+            }
+            if (autoUpdateEnabledCached) {
+                checkMissedPushesAndRefresh(force = false)
             }
         }
     }
@@ -92,6 +100,8 @@ class InstantUpdateManager(
             return
         }
 
+        registerUnlockReceiver()
+
         scope.launch {
             settings.deviceAlias.collect { alias ->
                 deviceAliasCached = alias
@@ -103,6 +113,7 @@ class InstantUpdateManager(
                 autoUpdateEnabledCached = enabled
                 if (enabled) {
                     connectSse(topic)
+                    checkMissedPushesAndRefresh(force = true)
                 } else {
                     disconnectSse()
                     AutoInstallCoordinator.setStatus("Auto-update disabled")
@@ -113,14 +124,76 @@ class InstantUpdateManager(
         registerNetworkCallback(topic)
     }
 
+    /**
+     * Checks ntfy's recent cache (since=24h) for any update pushed while the phone was
+     * locked/asleep/offline, and refreshes the SSE connection if needed.
+     */
+    fun checkMissedPushesAndRefresh(force: Boolean = true) {
+        val topic = BuildConfig.NTFY_TOPIC.trim()
+        if (topic.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastCatchUpMs.get()) < UNLOCK_CATCHUP_COOLDOWN_MS) {
+            return
+        }
+        lastCatchUpMs.set(now)
+
+        scope.launch {
+            if (!autoUpdateEnabledCached && !force) return@launch
+            if (force) {
+                AutoInstallCoordinator.setStatus("Checking for missed updates...")
+            }
+
+            var foundNewer = false
+            runCatching {
+                val url = "https://ntfy.sh/$topic/json?poll=1&since=24h"
+                val req = Request.Builder().url(url).build()
+                downloadClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    val payloads = body.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .mapNotNull { line ->
+                            val env = runCatching { JSONObject(line) }.getOrNull() ?: return@mapNotNull null
+                            if (env.optString("event") != "message") return@mapNotNull null
+                            val msg = env.optString("message").trim()
+                            UpdatePushPayload.parse(msg)
+                        }
+                        .filter { it.matchesDevice(deviceAliasCached) }
+                        .filter { it.force || it.versionCode > BuildConfig.VERSION_CODE }
+                        .toList()
+
+                    val latest = payloads.maxByOrNull { it.versionCode }
+                    if (latest != null) {
+                        foundNewer = true
+                        downloadAndInstall(latest)
+                    }
+                }
+            }
+
+            if (!foundNewer && force) {
+                AutoInstallCoordinator.setStatus("Up to date (v${BuildConfig.VERSION_NAME})")
+            }
+
+            if (autoUpdateEnabledCached && (!AutoInstallCoordinator.pushConnected.value || force)) {
+                reconnectAttempts.set(0)
+                connectSse(topic)
+            }
+        }
+    }
+
     private fun registerNetworkCallback(topic: String) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (autoUpdateEnabledCached && !AutoInstallCoordinator.pushConnected.value) {
+                    if (autoUpdateEnabledCached) {
                         reconnectAttempts.set(0)
-                        scope.launch { connectSse(topic) }
+                        checkMissedPushesAndRefresh(force = false)
+                        if (!AutoInstallCoordinator.pushConnected.value) {
+                            scope.launch { connectSse(topic) }
+                        }
                     }
                 }
             })
@@ -132,7 +205,7 @@ class InstantUpdateManager(
         if (!autoUpdateEnabledCached) return
 
         val lastTs = settings.lastPushTimestampSec.first()
-        val sinceParam = if (lastTs > 0L) lastTs.toString() else "10m"
+        val sinceParam = if (lastTs > 0L) lastTs.toString() else "24h"
         val url = "https://ntfy.sh/$topic/sse?since=$sinceParam"
 
         AutoInstallCoordinator.setStatus("Connecting instant push...")
@@ -202,13 +275,11 @@ class InstantUpdateManager(
         if (rawMessage.isEmpty()) return
 
         scope.launch {
-            if (eventTimeSec > 0L) {
-                settings.setLastPushTimestampSec(eventTimeSec + 1L)
-            }
             if (!autoUpdateEnabledCached) return@launch
 
             val payload = UpdatePushPayload.parse(rawMessage) ?: return@launch
             if (!payload.matchesDevice(deviceAliasCached)) {
+                if (eventTimeSec > 0L) settings.setLastPushTimestampSec(eventTimeSec + 1L)
                 AutoInstallCoordinator.setStatus(
                     "Ignored v${payload.versionName} (targeted: ${payload.targets.joinToString()})"
                 )
@@ -216,16 +287,20 @@ class InstantUpdateManager(
             }
 
             if (!payload.force && payload.versionCode <= BuildConfig.VERSION_CODE) {
+                if (eventTimeSec > 0L) settings.setLastPushTimestampSec(eventTimeSec + 1L)
                 AutoInstallCoordinator.setStatus("Already on v${BuildConfig.VERSION_NAME}")
                 return@launch
             }
 
-            downloadAndInstall(payload)
+            val ok = downloadAndInstall(payload)
+            if (ok && eventTimeSec > 0L) {
+                settings.setLastPushTimestampSec(eventTimeSec + 1L)
+            }
         }
     }
 
-    private fun downloadAndInstall(payload: UpdatePushPayload) {
-        if (!downloading.compareAndSet(false, true)) return
+    private fun downloadAndInstall(payload: UpdatePushPayload): Boolean {
+        if (!downloading.compareAndSet(false, true)) return false
         try {
             val url = payload.resolveApkUrl(BuildConfig.DEBUG)
             AutoInstallCoordinator.setStatus("Downloading v${payload.versionName}...")
@@ -235,7 +310,7 @@ class InstantUpdateManager(
             if (!response.isSuccessful) {
                 AutoInstallCoordinator.setStatus("Download failed (HTTP ${response.code})")
                 response.close()
-                return
+                return false
             }
 
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -249,14 +324,14 @@ class InstantUpdateManager(
 
             if (!apkFile.exists() || apkFile.length() < 100_000L) {
                 AutoInstallCoordinator.setStatus("Downloaded APK appears invalid")
-                return
+                return false
             }
 
             if (!context.packageManager.canRequestPackageInstalls()) {
                 AutoInstallCoordinator.setStatus(
                     "Downloaded v${payload.versionName} — enable 'Install unknown apps' in Settings"
                 )
-                return
+                return false
             }
 
             if (isDeviceUnlocked()) {
@@ -267,8 +342,10 @@ class InstantUpdateManager(
                 AutoInstallCoordinator.setStatus("v${payload.versionName} ready — will auto-install on unlock")
                 registerUnlockReceiver()
             }
+            return true
         } catch (e: Exception) {
             AutoInstallCoordinator.setStatus("Update error: ${e.message ?: "unknown"}")
+            return false
         } finally {
             downloading.set(false)
         }
@@ -292,11 +369,6 @@ class InstantUpdateManager(
                 context.registerReceiver(unlockReceiver, filter)
             }
         }
-    }
-
-    private fun unregisterUnlockReceiver() {
-        if (!unlockReceiverRegistered.compareAndSet(true, false)) return
-        runCatching { context.unregisterReceiver(unlockReceiver) }
     }
 
     private fun launchInstaller(apkFile: File) {
@@ -325,5 +397,9 @@ class InstantUpdateManager(
                 AutoInstallCoordinator.setStatus("Enable Accessibility Service to auto-launch installer")
             }
         }
+    }
+
+    companion object {
+        private const val UNLOCK_CATCHUP_COOLDOWN_MS = 20_000L
     }
 }

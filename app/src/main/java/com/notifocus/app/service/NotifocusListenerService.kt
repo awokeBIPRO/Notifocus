@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.notifocus.app.NotifocusApp
+import com.notifocus.app.calls.VoipCallNotificationClassifier
 import com.notifocus.app.data.AppPresets
 import com.notifocus.app.data.ClearedLogEntity
 import com.notifocus.app.data.FilterRuleEntity
@@ -65,8 +66,12 @@ class NotifocusListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (!masterEnabled.get()) return
         if (sbn.packageName == packageName) return
+
+        // Detect WhatsApp / Instagram incoming & ongoing calls independently of master filter toggle
+        inspectVoipCallNotification(sbn)
+
+        if (!masterEnabled.get()) return
 
         val rules = cachedRules.get()
         if (rules.isEmpty()) return
@@ -123,6 +128,44 @@ class NotifocusListenerService : NotificationListenerService() {
             )
             app.database.filterRuleDao().incrementClearedCount(matchedRule.id)
         }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        if (pkg == AppPresets.WHATSAPP ||
+            pkg == AppPresets.WHATSAPP_BUSINESS ||
+            pkg == AppPresets.INSTAGRAM
+        ) {
+            val app = application as? NotifocusApp ?: return
+            app.callTrackerManager.onVoipNotificationRemoved(sbn.key, pkg)
+        }
+    }
+
+    private fun inspectVoipCallNotification(sbn: StatusBarNotification) {
+        val pkg = sbn.packageName ?: return
+        if (pkg != AppPresets.WHATSAPP &&
+            pkg != AppPresets.WHATSAPP_BUSINESS &&
+            pkg != AppPresets.INSTAGRAM
+        ) return
+
+        val extras = sbn.notification.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val category = sbn.notification.category
+        val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+
+        val signal = VoipCallNotificationClassifier.classify(
+            packageName = pkg,
+            title = title,
+            text = text,
+            category = category,
+            isOngoing = isOngoing
+        ) ?: return
+
+        val app = application as? NotifocusApp ?: return
+        app.callTrackerManager.onVoipNotificationPosted(sbn.key, signal)
     }
 
     private fun handleGroupSummary(

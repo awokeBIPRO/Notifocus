@@ -50,6 +50,7 @@ import com.notifocus.app.usage.ChatInspectorSnapshot
 fun SettingsScreen(
     masterEnabled: Boolean,
     autoUpdateEnabled: Boolean,
+    callRecordingEnabled: Boolean,
     deviceAlias: String,
     hasNotificationAccess: Boolean,
     isBatteryUnrestricted: Boolean,
@@ -61,7 +62,9 @@ fun SettingsScreen(
     lastChatSnapshot: ChatInspectorSnapshot?,
     onMasterToggle: (Boolean) -> Unit,
     onAutoUpdateToggle: (Boolean) -> Unit,
-    onSaveDeviceAlias: (String) -> Unit
+    onCallRecordingToggle: (Boolean) -> Unit,
+    onSaveDeviceAlias: (String) -> Unit,
+    onCheckUpdatesNow: () -> Unit
 ) {
     val context = LocalContext.current
     var aliasInput by remember { mutableStateOf(deviceAlias) }
@@ -110,6 +113,36 @@ fun SettingsScreen(
                     Switch(
                         checked = masterEnabled,
                         onCheckedChange = onMasterToggle
+                    )
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Silent Local Call Recording",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Silently record active Phone, WhatsApp & Instagram calls to local storage",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = callRecordingEnabled,
+                        onCheckedChange = onCallRecordingToggle
                     )
                 }
             }
@@ -213,6 +246,16 @@ fun SettingsScreen(
                             if (isAccessibilityEnabled) "Accessibility Settings (Enabled)"
                             else "Enable Auto-Tap Accessibility Service"
                         )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onCheckUpdatesNow()
+                            Toast.makeText(context, "Checking for missed updates...", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Check & Install Update Now")
                     }
                 }
             }

@@ -7,6 +7,10 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.notifocus.app.NotifocusApp
+import com.notifocus.app.calls.ActiveCallInfo
+import com.notifocus.app.data.CallRecordEntity
+import com.notifocus.app.data.ChatActivityEventEntity
+import com.notifocus.app.data.ChatSessionEntity
 import com.notifocus.app.data.ChatUsageSummary
 import com.notifocus.app.data.ClearedLogEntity
 import com.notifocus.app.data.FilterRuleEntity
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -48,6 +53,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val ruleDao = app.database.filterRuleDao()
     private val logDao = app.database.clearedLogDao()
     private val chatUsageDao = app.database.chatUsageDao()
+    private val chatSessionDao = app.database.chatSessionDao()
+    private val chatActivityEventDao = app.database.chatActivityEventDao()
+    private val callRecordDao = app.database.callRecordDao()
     private val settings = app.settingsRepository
 
     val rules: StateFlow<List<FilterRuleEntity>> = ruleDao.observeAll()
@@ -65,6 +73,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val autoUpdateEnabled: StateFlow<Boolean> = settings.autoUpdateEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    val callRecordingEnabled: StateFlow<Boolean> = settings.callRecordingEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
     val deviceAlias: StateFlow<String> = settings.deviceAlias
         .stateIn(
             viewModelScope,
@@ -77,6 +88,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isPushConnected: StateFlow<Boolean> = AutoInstallCoordinator.pushConnected
     val updateStatus: StateFlow<String> = AutoInstallCoordinator.statusMessage
     val lastChatSnapshot: StateFlow<ChatInspectorSnapshot?> = app.chatUsageTracker.lastSnapshot
+    val activeCall: StateFlow<ActiveCallInfo?> = app.callTrackerManager.activeCall
 
     private val _selectedUsageRange = MutableStateFlow(UsageTimeRange.TODAY)
     val selectedUsageRange: StateFlow<UsageTimeRange> = _selectedUsageRange.asStateFlow()
@@ -96,6 +108,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 UsageTimeRange.ALL_TIME -> chatUsageDao.observeAllUsage()
             }
         }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val chatSessions: StateFlow<List<ChatSessionEntity>> = chatSessionDao.observeRecentSessions(250)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val chatActivityEvents: StateFlow<List<ChatActivityEventEntity>> = chatActivityEventDao.observeRecentEvents(300)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val callRecords: StateFlow<List<CallRecordEntity>> = callRecordDao.observeAll(300)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -135,10 +156,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setCallRecordingEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.setCallRecordingEnabled(enabled)
+        }
+    }
+
     fun setDeviceAlias(alias: String) {
         viewModelScope.launch(Dispatchers.IO) {
             settings.setDeviceAlias(alias)
         }
+    }
+
+    fun checkForUpdatesNow() {
+        app.instantUpdateManager.checkMissedPushesAndRefresh(force = true)
     }
 
     fun deleteLog(log: ClearedLogEntity) {
@@ -160,12 +191,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteChatUsage(packageName: String, chatName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             chatUsageDao.deleteChat(packageName, chatName)
+            chatSessionDao.deleteForChat(packageName, chatName)
+            chatActivityEventDao.deleteForChat(packageName, chatName)
+        }
+    }
+
+    fun deleteChatSession(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            chatSessionDao.deleteById(id)
+        }
+    }
+
+    fun deleteChatActivityEvent(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            chatActivityEventDao.deleteById(id)
         }
     }
 
     fun clearAllUsage() {
         viewModelScope.launch(Dispatchers.IO) {
             chatUsageDao.deleteAll()
+            chatSessionDao.deleteAll()
+            chatActivityEventDao.deleteAll()
+        }
+    }
+
+    fun deleteCallRecord(record: CallRecordEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            record.recordingPath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+            callRecordDao.deleteById(record.id)
+        }
+    }
+
+    fun clearAllCallRecords() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = callRecords.value
+            current.forEach { rec ->
+                rec.recordingPath?.let { path ->
+                    runCatching { File(path).delete() }
+                }
+            }
+            callRecordDao.deleteAll()
         }
     }
 

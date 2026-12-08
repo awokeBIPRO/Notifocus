@@ -84,6 +84,22 @@ class NotifocusAutoInstallService : AccessibilityService() {
         val tracker = chatTracker() ?: return
         if (isKeyboardPackage(eventPkg)) return
 
+        // Detect Send button clicks inside WhatsApp / Instagram chats
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            eventPkg in ChatScreenDetector.TRACKED_PACKAGES
+        ) {
+            if (ChatScreenDetector.isSendButtonClick(
+                    packageName = eventPkg,
+                    sourceNode = event.source,
+                    eventText = event.text,
+                    contentDescription = event.contentDescription
+                )
+            ) {
+                tracker.onSendButtonClicked(eventPkg)
+            }
+            return
+        }
+
         val root = rootInActiveWindow
         val activePkg = root?.packageName?.toString().orEmpty().ifBlank { eventPkg }
         if (isKeyboardPackage(activePkg)) return

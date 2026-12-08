@@ -1,5 +1,6 @@
 package com.notifocus.app.usage
 
+import com.notifocus.app.data.AppPresets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +21,7 @@ class ChatUsageLogicTest {
     @Test
     fun filtersOutNonChatLabelsAndAcceptsPersonNames() {
         assertTrue(ChatScreenDetector.isValidChatNameCandidate("Didi"))
+        assertTrue(ChatScreenDetector.isValidChatNameCandidate("didiiii 🫶💖"))
         assertTrue(ChatScreenDetector.isValidChatNameCandidate("Rahul Sharma"))
         assertTrue(ChatScreenDetector.isValidChatNameCandidate("alex_99"))
 
@@ -31,5 +33,38 @@ class ChatUsageLogicTest {
         assertFalse(ChatScreenDetector.isValidChatNameCandidate("Active 5m ago"))
         assertFalse(ChatScreenDetector.isValidChatNameCandidate("12:45 PM"))
         assertFalse(ChatScreenDetector.isValidChatNameCandidate("99+"))
+    }
+
+    @Test
+    fun detectsSendButtonClicksAndRealDraftText() {
+        assertTrue(
+            ChatScreenDetector.isSendButtonMatch(
+                packageName = AppPresets.WHATSAPP,
+                resIdShort = "send",
+                text = "",
+                contentDescription = "Send"
+            )
+        )
+        assertTrue(
+            ChatScreenDetector.isSendButtonMatch(
+                packageName = AppPresets.INSTAGRAM,
+                resIdShort = "row_thread_composer_button_send",
+                text = "Send",
+                contentDescription = ""
+            )
+        )
+        assertFalse(
+            ChatScreenDetector.isSendButtonMatch(
+                packageName = AppPresets.INSTAGRAM,
+                resIdShort = "row_thread_composer_button_camera",
+                text = "",
+                contentDescription = "Camera"
+            )
+        )
+
+        assertFalse(ChatScreenDetector.isRealDraftText("Message…", "Message…"))
+        assertFalse(ChatScreenDetector.isRealDraftText("Message...", ""))
+        assertFalse(ChatScreenDetector.isRealDraftText("", "Message…"))
+        assertTrue(ChatScreenDetector.isRealDraftText("hey on my way!", "Message…"))
     }
 }
