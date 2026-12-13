@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.notifocus.app.data.CallSource
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,11 +50,23 @@ class CallRecorderManager(private val context: Context) {
                 .ifBlank { "call" }
             val outFile = File(dir, "${safeSource}_${stamp}_${safeContact}.m4a")
 
-            val candidates = listOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
-                MediaRecorder.AudioSource.MIC to "MIC"
-            )
+            val isVoip = sourceLabel != CallSource.PHONE
+            val candidates = if (isVoip) {
+                buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED (VoIP)")
+                    }
+                    add(MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER (VoIP)")
+                    add(MediaRecorder.AudioSource.MIC to "MIC (VoIP)")
+                    add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+                }
+            } else {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
+                    MediaRecorder.AudioSource.MIC to "MIC"
+                )
+            }
 
             for ((audioSource, label) in candidates) {
                 val created = tryStartWithSource(outFile, audioSource)
